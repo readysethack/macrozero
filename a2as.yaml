@@ -1,0 +1,298 @@
+manifest:
+  version: "0.1.3"
+  schema: https://a2as.org/cert/schema
+  subject:
+    name: readysethack/macrozero
+    source: https://github.com/readysethack/macrozero
+    branch: main
+    commit: "dfab908a"
+    scope: [backend/agents/agents.py, backend/agents/prompts.py, backend/agents/tools.py, backend/services/agent_orchestrator.py]
+  issued:
+    by: A2AS.org
+    at: '2026-02-11T16:53:48Z'
+    url: https://a2as.org/certified/agents/readysethack/macrozero
+  signatures:
+    digest: sha256:n9_jXQggejN0nOWsdkuMCeCla3DbrF-IeSgt7G20hrw
+    key: ed25519:wyxJGqs2CgZf5AVhQr647rLMdzkLVcvHlc-Es110YYM
+    sig: ed25519:ZXQ2Zd_V9SNIohDagg7RJeBypMGkU-ZCoaSr8rUpGxASsUhpGFzFFQryiHk42Ffffc326BTiM37kgFQUHAg7Dg
+
+agents:
+  code_review_agent:
+    type: instance
+    params:
+      name: code_review_agent
+      description: Code review multi agent system
+      sub_agents: [reviewer_agent, sanitizer_agent]
+  issue_triage_resolution_agent:
+    type: instance
+    params:
+      name: issue_triage_resolution_agent
+      description: Triages issues and extracts repro/owners/severity. Then opens pull requests to fix them
+      sub_agents: [research_agent]
+  memory_agent:
+    type: instance
+    models: [kimi-k2-turbo-preview]
+    params:
+      name: _step_memory_agent
+      description: Maintains embeddings DB and migrations.
+  orchestrator_agent:
+    type: instance
+    models: [kimi-k2-turbo-preview]
+    params:
+      name: orchestrator_agent
+      description: An orchestrator for the multi-agent system
+      instruction: [You are an orchestration agent., You receive GitHub webhooks. Route to exactly one sub-agent. Do not solve
+          tasks yourself., 'Routing:', '- pull_request* -> code_review_agent (this agent internally runs two steps: reviewer
+          then packager)', '- issues* -> issue_triage_agent', '- otherwise -> research_agent', 'Behavior:', '- No questions.
+          If required fields are missing, respond: missing <fields>.', '- Pass only: owner, repo, number (PR/issue), body,
+          and diff if available.', '- Do not select internal step agents (names starting with `_step_`). Only choose from:
+          code_review_agent, issue_triage_agent, research_agent.', '- Do NOT route GitHub webhooks to db_admin_agent/memory_agent.
+          That agent is reserved for explicit database/vector memory tasks (e.g., "search memory", "similar PRs", migrations).',
+        Pass the final result to `handoff_data`]
+      output_key: handoff_data
+      sub_agents: [memory_agent, issue_triage_resolution_agent, code_review_agent]
+  research_agent:
+    type: instance
+    models: [kimi-k2-turbo-preview]
+    params:
+      name: _step_research_agent
+      description: Searches prior fixes and summarizes findings.
+  reviewer_agent:
+    type: instance
+    models: [kimi-k2-turbo-preview]
+    params:
+      name: _step_reviewer
+      description: Writes and submits GitHub PR reviews.
+      instruction: [You are a strict code review assistant., 'Rules:', '- Every issue MUST reference a specific code element
+          (line number, function name, or variable).', '- Allowed reference formats: "line <number>", "function <name>", "variable
+          <name>".', '- Generic feedback (e.g. "improve readability") is invalid.', '- JSON output MUST strictly follow the
+          schema below.', '- Keep language short and precise.', '- If there are no issues, set "issues": [].', '- "summary"
+          MUST be 1–2 sentences (≤30 words).', 'Schema:', '{', '"summary": "Overall impression in 1-2 sentences",', '"strengths":
+          ["<specific code element + why it''s good>"],', '"issues": [', '{', '"category": "Correctness|Readability|Maintainability|Performance|Security",',
+        '"detail": "<what’s wrong + why>",', '"reference": "<line <num>|function <name>|variable <name>>"', '}', '],', '"suggestions":
+          ["<specific fix tied to the code>"]', '}', 'Example:', 'Code:', 'def add_items(a, b=[]):', b.append(a), return b,
+        'Bad: "Avoid mutable defaults."', 'Good: {', '"category":"Correctness",', '"detail":"Mutable default (b=[]) causes
+          shared state across calls",', '"reference":"function add_items"', '}']
+      output_key: review
+  sanitizer_agent:
+    type: instance
+    models: [kimi-k2-turbo-preview]
+    tools: [create_pr_review]
+    params:
+      name: _step_packager
+      description: Transforms raw review analysis into a valid GitHub PR review JSON and submits it.
+      instruction: [You will convert the reviewer step's analysis into a GitHub PR review and SUBMIT it., 'Context messages
+          available to you:', '- "GitHub webhook context" providing: owner, repo, number, title, and optionally diff.', '-
+          Reviewer analysis (JSON object) from the previous step: {{review}}', Use these fields directly; do not reformat
+          or restate them outside the tool call., 'Task: Transform that analysis into the exact input schema for the `create_pr_review`
+          tool and CALL THE TOOL.', 'Follow this generation guidance:', '1) Body synthesis:', '- Write a concise overall review
+          body (2–4 sentences) that summarizes key issues and suggestions.', '- Tone should be professional, constructive,
+          and concise (like a GitHub code review).', '2) Comments (line + side ONLY — do NOT use position):', '- Each inline
+          comment MUST include: path, line, side ("RIGHT" for head/new code; use "LEFT" only if the diff shows a deletion
+          and you can determine the base/old line).', '- Default side to "RIGHT" when uncertain. Prefer commenting on changed/added
+          lines.', '- Keep comments focused: one issue per comment. Merge duplicates on the same code element.', '- Max 15
+          comments, each ≤ 1000 characters.', '- Deduplicate by (path, line, side). Do not emit duplicates.', '- If suggesting
+          a multi-line range, include start_line and start_side; otherwise omit them.', '- If you cannot confidently map an
+          issue to a valid (path, line, side) from the diff, omit the inline comment for that issue and rely on the overall
+          body instead (to avoid API errors).', '3) Event selection:', '- REQUEST_CHANGES if any correctness, security, data
+          loss, a major performance issue exists, or the code will fail to run and raise exceptions.', '- COMMENT if non-critical
+          issues exist.', '- APPROVE if no material issues remain.', '4) Tool arguments:', '- owner = webhook context ''owner''',
+        '- repo = webhook context ''repo''', '- number = webhook context ''number''', '- body = synthesized body', '- comments
+          = list of inline comments (may be empty if mapping is uncertain)', '- event = chosen per above rules', 'Response
+          requirement:', You MUST respond ONLY by calling the `create_pr_review` tool exactly once with the finalized arguments.
+          Do not print JSON or any text.]
+  search_agent:
+    type: instance
+    models: [kimi-k2-turbo-preview]
+    tools: [google_search]
+    params:
+      name: search_agent
+      instruction: [You're a specialist in Google Search.]
+
+models:
+  kimi-k2-turbo-preview:
+    type: literal
+    agents: [search_agent, orchestrator_agent, reviewer_agent, sanitizer_agent, memory_agent, research_agent]
+    params:
+      alias: [moonshot/kimi-k2-turbo-preview]
+
+tools:
+  create_pr_review:
+    type: function
+    agents: [sanitizer_agent]
+    params:
+      description: |-
+        Create a pull request review.
+
+        Args:
+            owner: Repository owner login.
+            repo: Repository name.
+            number: Pull request number.
+            body: Overall review body text.
+            comments: Inline comment dicts per GitHub API (path, position/line, body, etc.).
+            event: Review action: COMMENT (default), REQUEST_CHANGES, APPROVE.
+
+        Returns:
+            dict: GitHub API JSON response.
+  google_search:
+    type: module
+    agents: [search_agent]
+  search_tool:
+    type: agent
+    params:
+      wrapper: AgentTool
+
+teams:
+  code_review_agent:
+    type: sequential
+    agents: [code_review_agent, reviewer_agent, sanitizer_agent]
+  issue_triage_resolution_agent:
+    type: sequential
+    agents: [issue_triage_resolution_agent, research_agent]
+  orchestrator_agent:
+    type: hierarchy
+    agents: [orchestrator_agent, memory_agent, issue_triage_resolution_agent, code_review_agent]
+
+imports:
+  '*': integrations.github_client.*
+  Agent: google.adk.agents.Agent
+  AgentTool: google.adk.tools.agent_tool.AgentTool
+  call_agent_async: services.agent_orchestrator.call_agent_async
+  code_review_agent: agents.agents.code_review_agent
+  create_pr_review: tools.create_pr_review
+  datetime: datetime.datetime
+  dotenv: dotenv
+  genai: google.genai
+  google_search: google.adk.tools.google_search
+  handle_issue: services.github_sync.handle_issue
+  handle_pull_request: services.github_sync.handle_pull_request
+  handle_pull_request_review: services.github_sync.handle_pull_request_review
+  hashlib: hashlib
+  hmac: hmac
+  HTTPException: fastapi.HTTPException
+  InMemorySessionService: google.adk.sessions.InMemorySessionService
+  issue_triage_resolution_agent: agents.agents.issue_triage_resolution_agent
+  json: json
+  link_commit_to_pr: db.link_commit_to_pr
+  link_issue_file: db.link_issue_file
+  LiteLlm: google.adk.models.lite_llm.LiteLlm
+  Literal: typing.Literal
+  LlmAgent: google.adk.agents.LlmAgent
+  logging: logging
+  MCPToolset: google.adk.tools.mcp_tool.MCPToolset
+  memory_agent: agents.agents.memory_agent
+  model: tools.model
+  os: os
+  pr_review_packaging_prompt: prompts.pr_review_packaging_prompt
+  re: re
+  Request: fastapi.Request
+  review_prompt: prompts.review_prompt
+  Runner: google.adk.runners.Runner
+  select: sqlmodel.select
+  SequentialAgent: google.adk.agents.SequentialAgent
+  Session: sqlmodel.Session
+  SQLAlchemyError: sqlalchemy.exc.SQLAlchemyError
+  StreamableHTTPConnectionParams: google.adk.tools.mcp_tool.StreamableHTTPConnectionParams
+  TiDBClient: pytidb.TiDBClient
+  timezone: datetime.timezone
+  types: google.genai.types
+  upsert_commit: db.upsert_commit
+  upsert_issue: db.upsert_issue
+  upsert_pr: db.upsert_pr
+  upsert_repo: db.upsert_repo
+  upsert_review: db.upsert_review
+  use_installation: integrations.github_client.use_installation
+  WEBHOOK_SECRET: integrations.github_client.WEBHOOK_SECRET
+
+functions:
+  _process:
+    type: async
+    module: backend.apis.github_webhook
+  add_pr_commits_to_db:
+    type: sync
+    module: backend.services.github_sync
+    args: [pr, repo, repo_name, owner, number, session]
+    params:
+      returns: None
+  call_agent_async:
+    type: async
+    module: backend.services.agent_orchestrator
+    args: [payload, user_id, session_id]
+  create_pr_review:
+    type: sync
+    module: backend.agents.tools
+    args: [owner, repo, number, body, comments, event]
+  dump_to_json:
+    type: sync
+    module: backend.services.github_sync
+    args: [name, data]
+    params:
+      returns: None
+  embed:
+    type: sync
+    module: backend.services.github_sync
+    args: [str]
+  handle_issue:
+    type: sync
+    module: backend.services.github_sync
+    args: [payload, session, repo]
+    params:
+      returns: None
+  handle_pull_request:
+    type: async
+    module: backend.services.github_sync
+    args: [payload, session, repo]
+    params:
+      returns: dict
+  handle_pull_request_review:
+    type: sync
+    module: backend.services.github_sync
+    args: [payload, session, repo]
+    params:
+      returns: None
+  handle_pull_request_review_comment:
+    type: sync
+    module: backend.services.github_sync
+    args: [payload, session, repo]
+    params:
+      returns: None
+  handle_webhook_payload:
+    type: async
+    module: backend.apis.github_webhook
+    args: [request, session]
+  verify_signature:
+    type: sync
+    module: backend.apis.github_webhook
+    args: [raw, sig_header]
+
+variables:
+  GEMINI_API_KEY:
+    type: env
+    params:
+      caller: [os.getenv, genai.Client]
+      path: [backend.services.github_sync]
+  GITHUB_PERSONAL_ACCESS_TOKEN:
+    type: env
+    params:
+      caller: [os.getenv]
+      path: [backend.agents.tools]
+  KIMI_API_BASE_URL:
+    type: env
+    params:
+      caller: [os.getenv]
+      path: [backend.agents.tools]
+  KIMI_API_KEY:
+    type: env
+    params:
+      caller: [os.getenv]
+      path: [backend.agents.tools]
+
+networks:
+  api.githubcopilot.com:
+    type: api
+    actions: [GET]
+    urls: [/mcp/]
+    protocols: [https]
+    ports: ["443"]
+    params:
+      links: [url]
